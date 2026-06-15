@@ -31,6 +31,7 @@ add_library(yosys-slang ${LIBRARY_TYPE}
     slang_frontend.h
     statements.h
     sva.cc
+    udp.cc
     variables.cc
     variables.h
     ${CMAKE_CURRENT_BINARY_DIR}/version.h

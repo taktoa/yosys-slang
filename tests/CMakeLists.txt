@@ -66,6 +66,7 @@ set(ALL_TESTS
     various/stringparams.ys
     various/timescale.ys
     various/top_attr.ys
+    various/udp.ys
     various/unknown_cells.ys
     various/toplevel_intf_unsupported.ys
     various/wait_test.ys

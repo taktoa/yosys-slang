@@ -79,8 +79,9 @@ void SynthesisSettings::addOptions(slang::CommandLine &cmdLine) {
 				"hierarchy, its content will not be elaborated and instead the instance will be imported as a black box.");
 	cmdLine.addEnum<UdpHandleMode, UdpHandleMode_traits>(
 			"--udp-handling", udp_handling, "Set the processing mode for user defined primitives."
+			" When set to 'synth' (the default) the UDP state table is lowered into logic."
 			" When set to 'blackboxes' the UDP is treated as a blackboxed instance."
-			" When set to 'error', an error is emitted if a UDP is encountered. By default, the frontend emits an error.");
+			" When set to 'error', an error is emitted if a UDP is encountered.");
 
 	// Deprecated section
 	cmdLine.add("--compat-mode", compat_mode,
@@ -2715,27 +2716,39 @@ public:
 			}
 		case ast::PrimitiveSymbol::PrimitiveKind::UserDefined:
 			{
-				if (settings.udp_handling.has_value() && *settings.udp_handling == UdpHandleMode::blackboxes) {
-					RTLIL::Cell *cell = netlist.canvas->addCell(id, RTLIL::escape_id(std::string(sym.primitiveType.name)));
-					cell->set_string_attribute(ID::hdlname, netlist.hdlname(sym));
-					transfer_attrs(netlist, sym, cell);
-					const auto& ports = sym.primitiveType.ports;
+				// Default to lowering the UDP into actual logic; the other
+				// modes (an unresolved blackbox cell, or a hard error) are
+				// opt-in via --udp-handling.
+				UdpHandleMode mode = settings.udp_handling.value_or(UdpHandleMode::synth);
 
-					for (int i = 0; i < sym.getPortConnections().size(); ++i) {
-						const auto *conn= sym.getPortConnections()[i];
-						if (!conn)
-							continue;
-
-						const auto& port = ports[i];
-						if (port->direction != ast::PrimitivePortDirection::In) {
-							auto &assign = conn->as<ast::AssignmentExpression>();
-							cell->setPort(RTLIL::escape_id(std::string(port->name)), netlist.eval.connection_lhs(assign));
-						} else {
-							cell->setPort(RTLIL::escape_id(std::string(port->name)), netlist.eval(*conn));
-						}
-					}
-				} else {
+				if (mode == UdpHandleMode::error) {
 					netlist.add_diag(diag::UdpUnsupported, sym.location);
+					return;
+				}
+
+				if (mode == UdpHandleMode::synth)
+					generate_udp_module(netlist.canvas->design, sym.primitiveType);
+
+				// Instantiate the lowered UDP module (synth) or leave an
+				// unresolved blackbox cell (blackboxes); either way the ports
+				// are connected by name.
+				RTLIL::Cell *cell = netlist.canvas->addCell(id, RTLIL::escape_id(std::string(sym.primitiveType.name)));
+				cell->set_string_attribute(ID::hdlname, netlist.hdlname(sym));
+				transfer_attrs(netlist, sym, cell);
+				const auto& ports = sym.primitiveType.ports;
+
+				for (int i = 0; i < sym.getPortConnections().size(); ++i) {
+					const auto *conn= sym.getPortConnections()[i];
+					if (!conn)
+						continue;
+
+					const auto& port = ports[i];
+					if (port->direction != ast::PrimitivePortDirection::In) {
+						auto &assign = conn->as<ast::AssignmentExpression>();
+						cell->setPort(RTLIL::escape_id(std::string(port->name)), netlist.eval.connection_lhs(assign));
+					} else {
+						cell->setPort(RTLIL::escape_id(std::string(port->name)), netlist.eval(*conn));
+					}
 				}
 				return;
 			}
@@ -3587,6 +3600,22 @@ struct SlangFrontend : Frontend {
 															 *compilation, *ref_body->parentInstance);
 				log_assert(new_);
 				netlist.canvas->attributes[ID::top] = 1;
+			}
+
+			// Lower every user-defined primitive into a behavioural module, so
+			// that even UDPs which are never instantiated (e.g. a standalone
+			// UDP library file) are emitted, matching the built-in Verilog
+			// frontend. Instantiations re-use these modules (generation is
+			// keyed by name).
+			if (settings.udp_handling.value_or(UdpHandleMode::synth) == UdpHandleMode::synth) {
+				for (auto *symbol : compilation->getDefinitions()) {
+					if (symbol->kind != ast::SymbolKind::Primitive)
+						continue;
+					auto &prim = symbol->as<ast::PrimitiveSymbol>();
+					if (prim.primitiveKind != ast::PrimitiveSymbol::PrimitiveKind::UserDefined)
+						continue;
+					generate_udp_module(design, prim);
+				}
 			}
 
 			for (int i = 0; i < (int) hqueue.queue.size(); i++) {

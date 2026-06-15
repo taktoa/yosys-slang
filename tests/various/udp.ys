@@ -1,0 +1,118 @@
+# Verilog user-defined primitive (UDP, IEEE 1364-2005 clause 8) lowering.
+#
+# These checks exercise the in-repo lowering. The exhaustive correctness check
+# (bit-for-bit differential simulation against Icarus Verilog over 4-valued
+# stimulus, including sequential UDPs) lives outside CI as it requires iverilog.
+
+# --- combinational UDP lowers to the expected logic --------------------------
+# my_xor must be equivalent to a ^ b for all 0/1 inputs.
+read_slang <<EOT
+primitive my_xor (o, a, b);
+output o; input a, b;
+table
+    0 0 : 0 ;
+    0 1 : 1 ;
+    1 0 : 1 ;
+    1 1 : 0 ;
+endtable
+endprimitive
+
+module top (input a, b, output o);
+    my_xor u (o, a, b);
+endmodule
+EOT
+hierarchy -top top
+flatten top
+read_verilog <<EOT
+module ref (input a, b, output o);
+    assign o = a ^ b;
+endmodule
+EOT
+miter -equiv -make_assert -flatten top ref miter
+sat -verify -prove-asserts -show-public miter
+
+# --- gate-style instantiation without an instance name (IEEE 1364-2005 8.6) --
+design -reset
+read_slang <<EOT
+primitive my_and (o, a, b);
+output o; input a, b;
+table
+    1 1 : 1 ;
+    0 ? : 0 ;
+    ? 0 : 0 ;
+endtable
+endprimitive
+
+module top (output o, input a, b);
+    my_and (o, a, b);
+endmodule
+EOT
+hierarchy -top top
+select -assert-count 1 top/t:my_and
+
+# --- a standalone UDP definition is emitted even when never instantiated -----
+design -reset
+read_slang <<EOT
+primitive latch (q, clock, data);
+output q; reg q; input clock, data;
+table
+    0 1 : ? : 1 ;
+    0 0 : ? : 0 ;
+    1 ? : ? : - ;
+endtable
+endprimitive
+EOT
+# sequential UDPs lower to $ff state: one previous-input register per input
+# plus one state register holding the previous output.
+select -assert-count 3 latch/t:$ff
+
+# --- 'blackboxes' mode keeps the instance as an unresolved blackbox cell -----
+design -reset
+read_slang --udp-handling=blackboxes <<EOT
+primitive my_and (o, a, b);
+output o; input a, b;
+table
+    1 1 : 1 ;
+    0 ? : 0 ;
+    ? 0 : 0 ;
+endtable
+endprimitive
+
+module top (output o, input a, b);
+    my_and u (o, a, b);
+endmodule
+EOT
+hierarchy -top top
+select -assert-count 1 top/t:my_and
+select -assert-none top/t:$ff
+
+# --- 'error' mode rejects user-defined primitives ----------------------------
+design -reset
+test_slangdiag -expect "user-defined primitive handling is set to 'error'; drop '--udp-handling=error' to lower it into logic, or use '--udp-handling=blackboxes' to treat it as a blackbox"
+read_slang --udp-handling=error <<EOT
+primitive my_and (o, a, b);
+output o; input a, b;
+table
+    1 1 : 1 ;
+    0 ? : 0 ;
+    ? 0 : 0 ;
+endtable
+endprimitive
+
+module top (output o, input a, b);
+    my_and u (o, a, b);
+endmodule
+EOT
+
+# --- a non-deterministic state table is rejected (by slang elaboration) ------
+design -reset
+test_slangdiag -expect "primitive table row duplicates a set of inputs with a different specified output value"
+read_slang <<EOT
+primitive nd (o, a, b);
+output o; reg o; input a, b;
+table
+    1 ? : ? : 1 ;
+    ? 1 : ? : 0 ;
+endtable
+endprimitive
+EOT

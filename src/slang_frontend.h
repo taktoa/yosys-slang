@@ -34,6 +34,7 @@ namespace slang {
 		class SubroutineSymbol;
 		class InstanceSymbol;
 		class InstanceBodySymbol;
+		class PrimitiveSymbol;
 		class Statement;
 		class SignalEventControl;
 		class ProceduralBlockSymbol;
@@ -460,7 +461,7 @@ public:
 	std::vector<Diagnostic> issued_diagnostics;
 };
 
-#define UDP_HANDL(x) x(error) x(blackboxes)
+#define UDP_HANDL(x) x(error) x(blackboxes) x(synth)
 SLANG_ENUM(UdpHandleMode, UDP_HANDL)
 #undef UDP_HANDL
 
@@ -605,6 +606,11 @@ uint64_t bitstream_member_offset(const ast::FieldSymbol &member);
 bool is_special_net_type(const ast::NetType &type);
 bool is_special_net(const ast::Symbol &symbol);
 void finalize_special_nets(NetlistContext &netlist);
+
+// udp.cc
+// Lower a parsed user-defined primitive into a behavioural module added to
+// `design` (or return the existing one if it was already lowered).
+RTLIL::Module *generate_udp_module(RTLIL::Design *design, const ast::PrimitiveSymbol &prim);
 
 // blackboxes.cc
 extern void import_blackboxes_from_rtlil(slang::SourceManager &mgr, ast::Compilation &target, RTLIL::Design *source);
